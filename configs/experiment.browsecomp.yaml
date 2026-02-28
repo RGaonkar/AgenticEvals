@@ -1,0 +1,11 @@
+dataset: browsecomp
+dataset_name: openai/BrowseCompLongContext
+split: test
+limit: 20
+decrypt_browsecomp: false
+redact_dataset_text: true
+redact_trajectory: true
+agent_mode: openai
+agent_model: gpt-4o-mini
+judge_model: gpt-4o-mini
+outdir: runs

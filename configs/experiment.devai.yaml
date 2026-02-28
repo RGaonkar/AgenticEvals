@@ -1,0 +1,8 @@
+dataset: devai
+dataset_name: DEVAI-benchmark/DEVAI
+split: test
+limit: 20
+agent_mode: openai
+agent_model: gpt-4o-mini
+judge_model: gpt-4o-mini
+outdir: runs
