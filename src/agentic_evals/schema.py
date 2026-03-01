@@ -27,9 +27,3 @@ class TaskRecord(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class EvalResult(BaseModel):
-    task_id: str
-    agent_name: str
-    trajectory: list[TraceStep]
-    scores: dict[str, Any]
-    summary: str

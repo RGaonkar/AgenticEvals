@@ -1,18 +1,34 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from typing import Any
 
 from agentic_evals.schema import TraceStep
+
+logger = logging.getLogger(__name__)
 
 
 def _normalize_text(text: str) -> str:
     return " ".join(text.lower().strip().split())
 
 
+def _safe_format(template: str, **kwargs: str) -> str:
+    """Substitute {key} placeholders using direct string replacement.
+
+    Unlike str.format(), this is safe when values contain literal braces
+    (e.g. JSON snippets, code, math) because it never invokes Python's
+    format engine on the substituted values.
+    """
+    result = template
+    for key, value in kwargs.items():
+        result = result.replace(f"{{{key}}}", str(value))
+    return result
+
+
 def _format_trajectory(trajectory: list[TraceStep]) -> str:
-    """Render a trajectory as a human-readable string for prompt injection."""
+    """Render a trajectory as a human-readable string for use in judge prompts."""
     lines: list[str] = []
     for step in trajectory:
         role = step.role.upper()
@@ -52,7 +68,8 @@ class TrajectoryJudge:
                 prompt=TRAJECTORY_ACCURACY_PROMPT,
                 model=f"openai:{self.model}",
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning("AgentEvals trajectory judge unavailable, falling back to exact-match: %s", exc)
             return None
 
     def _last_assistant_text(self, trajectory: list[TraceStep]) -> str:
@@ -77,7 +94,10 @@ class TrajectoryJudge:
             return 1.0 if score else 0.0
         if isinstance(score, (int, float)):
             return float(score)
-        return 0.0
+        try:
+            return float(score)
+        except (TypeError, ValueError):
+            return 0.0
 
     def evaluate(
         self, trajectory: list[TraceStep], reference: str | None
@@ -101,6 +121,7 @@ class TrajectoryJudge:
             {"trajectory": payload},
         ]
 
+        last_exc: Exception | None = None
         for kwargs in call_patterns:
             try:
                 res = self._judge(**kwargs)
@@ -117,9 +138,11 @@ class TrajectoryJudge:
                     "score": self._coerce_bool_score(score),
                     "comment": str(comment),
                 }
-            except Exception:
+            except Exception as exc:
+                last_exc = exc
                 continue
 
+        logger.warning("All AgentEvals call patterns failed, using exact-match fallback. Last error: %s", last_exc)
         return self._fallback_judge(trajectory, reference)
 
 
@@ -139,7 +162,7 @@ class FactualityJudge:
         self, trajectory: list[TraceStep], reference: str | None
     ) -> dict[str, Any]:
         if not reference:
-            return {"score": 0.0, "comment": "No reference answer available.", "verdict": "incorrect"}
+            return {"score": 0.0, "comment": "No reference answer available.", "verdict": "no_reference"}
 
         pred = ""
         for step in reversed(trajectory):
@@ -149,7 +172,7 @@ class FactualityJudge:
 
         from agentic_evals.judges.prompts import FACTUALITY_SYSTEM, FACTUALITY_USER
 
-        user_msg = FACTUALITY_USER.format(reference=reference, prediction=pred)
+        user_msg = _safe_format(FACTUALITY_USER, reference=reference, prediction=pred)
 
         try:
             if self.client is None:
@@ -225,13 +248,15 @@ class CustomPromptJudge:
                 "key": "custom_judge",
                 "score": 0.0,
                 "comment": "No reference answer available.",
+                "verdict": "no_reference",
             }
 
         formatted_traj = _format_trajectory(trajectory)
-        user_msg = self._user_tpl.format(
+        user_msg = _safe_format(
+            self._user_tpl,
             reference=reference,
             trajectory=formatted_traj,
-            **extra,
+            **{k: str(v) for k, v in extra.items()},
         )
 
         try:
@@ -287,7 +312,8 @@ class PairwiseJudge:
     ) -> dict[str, Any]:
         from agentic_evals.judges.prompts import PAIRWISE_SYSTEM, PAIRWISE_USER
 
-        user_msg = PAIRWISE_USER.format(
+        user_msg = _safe_format(
+            PAIRWISE_USER,
             reference=reference or "(no reference provided)",
             trajectory_a=_format_trajectory(trajectory_a),
             trajectory_b=_format_trajectory(trajectory_b),

@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import json
 import hashlib
+import logging
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 from agentic_evals.schema import TraceStep
 
@@ -43,8 +46,9 @@ def _final_answer(trajectory: list[TraceStep]) -> str:
 def _exact_match(a: str, b: str | None) -> float:
     if b is None:
         return 0.0
-    clean = lambda x: " ".join(x.lower().strip().split())
-    return 1.0 if clean(a) == clean(b) else 0.0
+    def normalize(x: str) -> str:
+        return " ".join(x.lower().strip().split())
+    return 1.0 if normalize(a) == normalize(b) else 0.0
 
 
 def _redact_text(text: str | None) -> str | None:
@@ -75,8 +79,17 @@ def _build_judges(config: RunConfig):
 
     if config.judge_type == "custom":
         primary_judge = CustomPromptJudge(model=config.judge_model)
-    else:
+    elif config.judge_type in ("default", "trajectory"):
         primary_judge = TrajectoryJudge(model=config.judge_model)
+    elif config.judge_type == "pairwise":
+        raise ValueError(
+            "judge_type='pairwise' is only available via the Python API (PairwiseJudge.compare). "
+            "Use 'default' or 'custom' for CLI runs."
+        )
+    else:
+        raise ValueError(
+            f"Unknown judge_type {config.judge_type!r}. Use one of: default, custom, pairwise"
+        )
 
     return primary_judge, factuality_judge
 
@@ -106,39 +119,43 @@ def run_experiment(config: RunConfig) -> Path:
     redact_dataset_text = config.redact_dataset_text or auto_redact
     redact_trajectory = config.redact_trajectory or auto_redact
 
-    stamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     run_dir = Path(config.outdir) / f"{config.dataset}_{config.agent_mode}_{stamp}"
-    _ensure_dir(run_dir)
 
     rows: list[dict[str, Any]] = []
     for task in tasks:
-        trajectory = runner.run(task)
-        trj = primary_judge.evaluate(trajectory=trajectory, reference=task.reference)
-        factuality = factuality_judge.evaluate(trajectory=trajectory, reference=task.reference)
-        final = _final_answer(trajectory)
+        try:
+            trajectory = runner.run(task)
+            trj = primary_judge.evaluate(trajectory=trajectory, reference=task.reference)
+            factuality = factuality_judge.evaluate(trajectory=trajectory, reference=task.reference)
+            final = _final_answer(trajectory)
 
-        row = {
-            "task_id": task.task_id,
-            "agent": runner.name,
-            "prompt": _redact_text(task.prompt) if redact_dataset_text else task.prompt,
-            "reference": _redact_text(task.reference) if redact_dataset_text else task.reference,
-            "prediction": final,
-            "judge_key": trj.get("key", ""),
-            "trajectory_score": float(trj.get("score", 0.0)),
-            "trajectory_comment": trj.get("comment", ""),
-            "factuality_score": float(factuality.get("score", 0.0)),
-            "factuality_comment": factuality.get("comment", ""),
-            "factuality_verdict": factuality.get("verdict", ""),
-            "exact_match": _exact_match(final, task.reference),
-            "tool_calls": sum(len(s.tool_calls) for s in trajectory),
-            "trajectory_steps": len(trajectory),
-            "trajectory": (
-                _redact_trajectory_steps(trajectory)
-                if redact_trajectory
-                else [step.model_dump() for step in trajectory]
-            ),
-        }
-        rows.append(row)
+            row = {
+                "task_id": task.task_id,
+                "agent": runner.name,
+                "prompt": _redact_text(task.prompt) if redact_dataset_text else task.prompt,
+                "reference": _redact_text(task.reference) if redact_dataset_text else task.reference,
+                "prediction": final,
+                "judge_key": trj.get("key", ""),
+                "trajectory_score": float(trj.get("score", 0.0)),
+                "trajectory_comment": trj.get("comment", ""),
+                "factuality_score": float(factuality.get("score", 0.0)),
+                "factuality_comment": factuality.get("comment", ""),
+                "factuality_verdict": factuality.get("verdict", ""),
+                "exact_match": _exact_match(final, task.reference),
+                "tool_calls": sum(len(s.tool_calls) for s in trajectory),
+                "trajectory_steps": len(trajectory),
+                "trajectory": (
+                    _redact_trajectory_steps(trajectory)
+                    if redact_trajectory
+                    else [step.model_dump() for step in trajectory]
+                ),
+            }
+            rows.append(row)
+        except Exception as exc:
+            logger.error("Task %s failed, skipping: %s", task.task_id, exc)
+
+    _ensure_dir(run_dir)
 
     jsonl_path = run_dir / "results.jsonl"
     with jsonl_path.open("w", encoding="utf-8") as f:

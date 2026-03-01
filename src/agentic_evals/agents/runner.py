@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -44,6 +45,7 @@ class OpenAIRunner(BaseRunner):
 
     def __init__(self, model: str = "gpt-4o-mini") -> None:
         self.model = model
+        self.name = f"openai-{model}"
         self.client = None
 
     def run(self, task: TaskRecord) -> list[TraceStep]:
@@ -163,13 +165,7 @@ _TOOLS_SCHEMA: list[dict[str, Any]] = [
 
 
 def _stub_tool_result(name: str, args: dict[str, Any]) -> str:
-    """Return a realistic-looking stub result for trajectory capture.
-
-    In a production deployment you would replace this with real tool
-    implementations (a search API, a headless browser, etc.).  The stubs
-    are intentionally descriptive so the LLM can still reason about them
-    and produce a coherent trajectory for evaluation.
-    """
+    """Placeholder tool results used when TAVILY_API_KEY is not set."""
     if name == "web_search":
         return (
             f"[web_search stub] Top results for '{args.get('query', '')}': "
@@ -187,6 +183,72 @@ def _stub_tool_result(name: str, args: dict[str, Any]) -> str:
             "Fact 1: placeholder. Fact 2: placeholder."
         )
     return f"[stub] Tool '{name}' returned no result."
+
+
+def _real_tool_result(name: str, args: dict[str, Any]) -> str:
+    """Live tool implementations backed by Tavily (search/extract) and OpenAI (facts).
+
+    Requires TAVILY_API_KEY in the environment.  Called automatically by
+    ToolEnabledRunner when the key is present.
+    """
+    if name == "web_search":
+        try:
+            from tavily import TavilyClient
+            client = TavilyClient(api_key=os.environ["TAVILY_API_KEY"])
+            resp = client.search(args["query"], max_results=5)
+            snippets = [
+                f"{r.get('title', '')} ({r.get('url', '')})\n{r.get('content', '')[:400]}"
+                for r in resp.get("results", [])
+            ]
+            return "\n\n".join(snippets) if snippets else "No results found."
+        except Exception as exc:
+            return f"[web_search error] {exc}"
+
+    if name == "read_page":
+        try:
+            from tavily import TavilyClient
+            client = TavilyClient(api_key=os.environ["TAVILY_API_KEY"])
+            resp = client.extract(urls=[args["url"]])
+            results = resp.get("results", [])
+            if results:
+                return results[0].get("raw_content", "")[:4000]
+            return f"Could not extract content from {args['url']}."
+        except Exception as exc:
+            return f"[read_page error] {exc}"
+
+    if name == "extract_facts":
+        try:
+            from openai import OpenAI
+            client = OpenAI()
+            resp = client.chat.completions.create(
+                model="gpt-4o-mini",
+                temperature=0,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "Extract concise, specific facts from the given text that are "
+                            "relevant to the query. Be precise and return bullet points."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": f"Query: {args.get('query', '')}\n\nText:\n{args.get('text', '')[:3000]}",
+                    },
+                ],
+            )
+            return resp.choices[0].message.content or "No facts extracted."
+        except Exception as exc:
+            return f"[extract_facts error] {exc}"
+
+    return f"[tool] '{name}' returned no result."
+
+
+def _dispatch_tool(name: str, args: dict[str, Any], use_real: bool) -> str:
+    """Route to real or stub tool implementation."""
+    if use_real:
+        return _real_tool_result(name, args)
+    return _stub_tool_result(name, args)
 
 
 _CONFIDENCE_TOOL: list[dict[str, Any]] = [
@@ -242,10 +304,14 @@ class ToolEnabledRunner(BaseRunner):
         model: str = "gpt-4o-mini",
         max_turns: int = 6,
         confidence_threshold: float = 0.8,
+        use_real_tools: bool | None = None,
     ) -> None:
         self.model = model
+        self.name = f"tool-{model}"
         self.max_turns = max_turns
         self.confidence_threshold = confidence_threshold
+        # Auto-detect: use real Tavily tools when TAVILY_API_KEY is present
+        self.use_real_tools = bool(os.environ.get("TAVILY_API_KEY")) if use_real_tools is None else use_real_tools
         self.client = None
 
     def run(self, task: TaskRecord) -> list[TraceStep]:
@@ -282,10 +348,13 @@ class ToolEnabledRunner(BaseRunner):
 
             tool_calls_parsed: list[ToolCall] = []
             confidence_reported = False
+            # Parse args once per tool call and reuse below to avoid double-parsing
+            parsed_args: dict[str, dict] = {}
 
             if msg.tool_calls:
                 for tc in msg.tool_calls:
                     args = json.loads(tc.function.arguments or "{}")
+                    parsed_args[tc.id] = args
                     if tc.function.name == "report_confidence":
                         current_confidence = float(args.get("confidence", 0.0))
                         confidence_reported = True
@@ -312,7 +381,7 @@ class ToolEnabledRunner(BaseRunner):
                 # Issue one final call to get the synthesized answer
                 messages.append({
                     "role": "assistant",
-                    "content": msg.content,
+                    "content": msg.content or "",
                     "tool_calls": [
                         {
                             "id": tc.id,
@@ -342,7 +411,7 @@ class ToolEnabledRunner(BaseRunner):
             # Feed assistant turn and tool results back into context
             messages.append({
                 "role": "assistant",
-                "content": msg.content,
+                "content": msg.content or "",
                 "tool_calls": [
                     {
                         "id": tc.id,
@@ -356,8 +425,7 @@ class ToolEnabledRunner(BaseRunner):
                 if tc.function.name == "report_confidence":
                     result = f"Confidence recorded: {current_confidence:.2f}"
                 else:
-                    args = json.loads(tc.function.arguments or "{}")
-                    result = _stub_tool_result(tc.function.name, args)
+                    result = _dispatch_tool(tc.function.name, parsed_args[tc.id], self.use_real_tools)
                 trajectory.append(TraceStep(role="tool", content=result))
                 messages.append({
                     "role": "tool",
