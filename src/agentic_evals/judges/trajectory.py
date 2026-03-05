@@ -105,19 +105,30 @@ class TrajectoryJudge:
         if self._judge is None:
             return self._fallback_judge(trajectory, reference)
 
+        # agentevals judge only needs role + content; our ToolCall.model_dump()
+        # format is incompatible with the OpenAI tool_calls schema it expects,
+        # so we strip tool_calls and encode them as a content annotation instead.
         payload = [
             {
                 "role": step.role,
-                "content": step.message_text(),
-                "tool_calls": [tc.model_dump() for tc in step.tool_calls],
+                "content": (
+                    step.message_text()
+                    + (
+                        "\n[tool_calls: "
+                        + ", ".join(tc.function for tc in step.tool_calls)
+                        + "]"
+                        if step.tool_calls
+                        else ""
+                    )
+                ),
             }
             for step in trajectory
         ]
 
         call_patterns = [
-            {"trajectory": payload, "reference": reference},
             {"outputs": payload, "reference_outputs": reference},
             {"outputs": payload, "reference": reference},
+            {"trajectory": payload, "reference": reference},
             {"trajectory": payload},
         ]
 

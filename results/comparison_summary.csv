@@ -1,0 +1,8 @@
+run_dir,agent,judge_type,n,avg_trajectory_score,avg_factuality_score,avg_exact_match,avg_tool_calls,avg_trajectory_steps
+devai_echo_20260301_183956,echo-baseline,default,55,0.0,0.0,0.0,0.0,2.0
+devai_oracle_20260301_184245,oracle-reference,default,55,0.32727272727272727,0.0,0.0,0.0,2.0
+devai_openai_20260302_005123,openai-gpt-4o-mini,default,55,0.9636363636363636,0.0,0.0,0.0,2.0
+devai_openai_20260302_022437,openai-gpt-4o,default,55,1.0,0.0,0.0,0.0,2.0
+devai_tool_20260302_025401,tool-gpt-4o-mini,default,55,0.9636363636363636,0.0,0.0,0.18181818181818182,2.327272727272727
+devai_tool_20260301_074841,tool-gpt-4o,custom,10,0.0,0.0,0.0,0.0,2.0
+devai_anthropic_20260301_074826,anthropic-claude-sonnet-4-6,default,0,0.0,0.0,0.0,0.0,0.0
