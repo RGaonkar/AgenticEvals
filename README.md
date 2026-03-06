@@ -254,15 +254,6 @@ src/agentic_evals/
 - **PairwiseJudge** is Python-API only — it's designed for offline A/B experiments
   comparing two agent checkpoints on the same task set.
 
----
-
-## Suggested extensions
-
-1. Plug in real tool implementations in `runner.py` (`_stub_tool_result` → real search/browser API).
-2. Add a `StreamlitApp` or W&B integration to push `summary.json` to a live dashboard.
-3. Add DAG-level requirement scoring from DEVAI annotations.
-4. Add an Anthropic-backed judge (Claude as judge) via `CustomPromptJudge` + Anthropic client.
-5. Add batch parallelism (`asyncio` or `ThreadPoolExecutor`) for high-volume runs.
 
 ---
 
